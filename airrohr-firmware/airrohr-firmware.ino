@@ -2958,29 +2958,70 @@ bool checkIPv6Connection() {
 	return false;
 }
 
+// DNS Helper function to check for valid IPv4 and IPv6 resolved addresses
+bool isValidResolvedIP(const IPAddress& ip) {
+	if (!ip.isSet()) return false;
+	if (ip.isV4()) {
+		if (ip[0] == 0 || ip[0] >= 224) return false; // 0.x.x.x, Multicast (224-239) and Broadcast/Reserved (240-255)
+		if (ip[1] == 255 && ip[2] == 255 && ip[3] == 255) return false; // Catch x.255.255.255 bogons (like 2.255.255.255)
+	}
+	return true; // Valid IPv6-address
+}
+
 /**
  * Resolves a hostname to an IPAddress using the available network capabilities.
+ * Failover to a secondary resolver if available when the primary resolver fails.
  * @param host The hostname string to resolve.
  * @param outIP Reference to the IPAddress object where the result will be stored.
- * @param timeoutMs Timeout for the DNS query in milliseconds (default: 5000).
+ * @param timeoutMs Timeout for the DNS query in milliseconds (default: 4000).
  * @return true if resolution succeeded, false otherwise.
  */
-bool resolveHostToIP(const String& host, IPAddress& outIP, uint32_t timeoutMs = 5000) {
-	DNSResolveType resolveType = DNSResolveType::DNS_AddrType_IPv4;
 
-	if (checkIPv6Connection())
-	{
-		resolveType = DNSResolveType::DNS_AddrType_IPv6_IPv4;
-	}
+bool resolveHostToIP(const String& host, IPAddress& outIP, uint32_t timeoutMs = 4000) {
+	DNSResolveType resolveType = checkIPv6Connection()
+		? DNSResolveType::DNS_AddrType_IPv6_IPv4
+		: DNSResolveType::DNS_AddrType_IPv4;
 
-	if (WiFi.hostByName(host.c_str(), outIP, timeoutMs, resolveType) && outIP != IPAddress(255, 255, 255, 255) && outIP != IPAddress(0, 0, 0, 0))
-	{
+	// Resolve using the primary DNS resolver (slot 0)
+	outIP = IPAddress();
+	if (WiFi.hostByName(host.c_str(), outIP, timeoutMs, resolveType) && isValidResolvedIP(outIP)) {
 		debug_outln_verbose(F("DNS resolved to IP: "), outIP.toString());
 		return true;
-	} else {
-		debug_outln_info(F("DNS lookup failed."));
-		return false;
 	}
+
+	// On failure check for a secondary DNS-server (slot 1)
+	IPAddress dns0 = WiFi.dnsIP(0);
+	IPAddress dns1 = WiFi.dnsIP(1);
+
+	if (dns1.isSet() && dns1 != dns0) {
+		debug_outln_info(F("Primary DNS failed, swapping DNS 0 and DNS 1..."));
+
+		// Failover by swapping lwIP pointers
+		ip_addr_t temp0 = *dns_getserver(0);
+		ip_addr_t temp1 = *dns_getserver(1);
+		dns_setserver(0, &temp1);
+		dns_setserver(1, &temp0);
+
+		// Retry using the previous secondary DNS
+		outIP = IPAddress();
+		if (WiFi.hostByName(host.c_str(), outIP, timeoutMs, resolveType) && isValidResolvedIP(outIP)) {
+			debug_outln_verbose(F("DNS resolved via secondary DNS to IP: "), outIP.toString());
+			return true;
+		}
+	}
+
+	// Optional fallback: If IPv6+IPv4 fails try IPv4-only
+	if (resolveType == DNSResolveType::DNS_AddrType_IPv6_IPv4) {
+		debug_outln_info(F("Dual-stack DNS failed, falling back to IPv4 only..."));
+		outIP = IPAddress();
+		if (WiFi.hostByName(host.c_str(), outIP, timeoutMs, DNSResolveType::DNS_AddrType_IPv4) && isValidResolvedIP(outIP)) {
+			debug_outln_verbose(F("DNS resolved via IPv4 fallback to IP: "), outIP.toString());
+			return true;
+		}
+	}
+
+	debug_outln_info(F("DNS lookup failed completely."));
+	return false;
 }
 
 /**
