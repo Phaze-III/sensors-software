@@ -2335,7 +2335,7 @@ static void webserver_status()
 	add_table_row_from_value(page_content, F(INTL_HEAP_FRAGMENTATION), String(ESP.getHeapFragmentation()), "%");
 #endif
 	if (cfg::auto_update)
-  {
+	{
 		add_table_row_from_value(page_content, F(INTL_LAST_OVER_THE_AIR), delayToString(millis() - last_update_attempt));
 	}
 #if defined(ESP8266)
@@ -2415,7 +2415,7 @@ static void webserver_status()
 	}
 
 	if (last_sendData_returncode != 0)
-  {
+	{
 		add_table_row_from_value(page_content, F(INTL_DATA_SEND_RETURN_CODE),
 			last_sendData_returncode > 0 ? String(last_sendData_returncode) : HTTPClient::errorToString(last_sendData_returncode));
 	}
